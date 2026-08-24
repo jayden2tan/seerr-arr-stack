@@ -1,17 +1,42 @@
 # Seerr *Arr Stack
-This is a basic self-hosted arr stack for Jellyfin and Seerr mostly based off of [AmbientNode's](https://ambientnode.uk/self-hosted-media-server-arr-stack-w-jellyfin) guide. 
-A majority of this is basically just copied and pasted here, however, there are some slight changes and troubleshooting steps added.
 
-## ARR Stack Setup Guide
+This is a self-hosted media stack guide for Jellyfin + Seerr + the *Arr apps, based mostly on [AmbientNode's guide](https://ambientnode.uk/self-hosted-media-server-arr-stack-w-jellyfin), with extra fixes and troubleshooting notes.
+
+---
+
+## Table of Contents
+
+- [Overview](#overview)
+- [Prerequisites](#prerequisites)
+- [1) Setup Users and SSH Access](#1-setup-users-and-ssh-access)
+- [2) Connect, Format, and Mount a Second Drive](#2-connect-format-and-mount-a-second-drive)
+- [3) Set Permissions](#3-set-permissions)
+- [4) Restrict Port Access](#4-restrict-port-access)
+- [5) Install Docker](#5-install-docker)
+- [6) Deploy the Stack with Docker Compose](#6-deploy-the-stack-with-docker-compose)
+- [7) Configure Apps](#7-configure-apps)
+- [Troubleshooting](#troubleshooting)
+- [Misc](#misc)
+
+---
+
+## Overview
+
 > [!NOTE]
-> This guide primarily targets a two drive setup. One for the OS and the other to hold the content.
-> It is also recommended to set this up on a VM.
+> This guide is written for a **2-drive setup**:
+> - Drive 1: OS
+> - Drive 2: media/content
+>
+> It is also recommended to run this on a VM.
 
-### Prerequisites
-- Ubuntu Server (recommended Ubuntu 24 LTS or newer)
-  - **install OpenSSH during setup**
+---
 
-After setup run the following:
+## Prerequisites
+
+- Ubuntu Server (**Ubuntu 24 LTS or newer** recommended)
+- Install **OpenSSH** during Ubuntu setup
+
+After setup, run:
 
 ```bash
 sudo apt update && sudo apt -y upgrade
@@ -21,47 +46,53 @@ sudo reboot
 
 ---
 
-### Setup Users and SSH Access
+## 1) Setup Users and SSH Access
 
 > [!WARNING]
-> If you mess up in this step you may be locked out from SSHing into your server.
+> If you make a mistake in this section, you may lock yourself out of SSH.
 
-**Setup users**
+### Create users
+
 Create two users:
-- ```jump```: SSH entry user
+
+- `jump`: SSH entry user
+
 ```bash
 sudo adduser jump
 ```
-- ```arrsvc```: admin user (sudo, use for docker)
+
+- `arrsvc`: admin user (sudo + Docker user)
+
 ```bash
 sudo adduser arrsvc
 sudo usermod -aG sudo arrsvc
 ```
 
----
+### Configure SSH key access
 
-**SSH Access**
+Generate and copy SSH keys:
 
-Setup keys:
 ```bash
-# You will be prompted for input multiple times. 
-# You can mostly skip most options by just pressing enter, however, you should still read the prompts.
+# You will be prompted several times.
+# You can usually press Enter for defaults, but read each prompt.
 ssh-keygen -t ed25519 -C "arr-stack"
 ssh-copy-id jump@YOUR_SERVER_IP
 ssh-copy-id arrsvc@YOUR_SERVER_IP
 ```
 
 > [!TIP]
-> You can find your server ip by using: ```ip a```
+> Find your server IP with: `ip a`
 
-Secure SSH server config:
+Secure SSH config:
+
 ```bash
 # Edit /etc/ssh/sshd_config
 sudo nano /etc/ssh/sshd_config
 ```
 
-Set the following values or create them:
-```
+Set (or add) these values:
+
+```text
 PermitRootLogin no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
@@ -72,39 +103,45 @@ AllowUsers jump arrsvc
 ```
 
 > [!WARNING]
-> By setting ```AllowUsers jump arrsvc``` you will only be able to SSH in to your server with those users.
+> With `AllowUsers jump arrsvc`, only these two users can SSH into the server.
 
 Restart SSH:
+
 ```bash
 sudo systemctl restart ssh
 ```
 
 > [!TIP]
-> You might want to confirm you can SSH in to your server while keeping your current session open. You may get locked out otherwise.
-
-### Connect, Format, Mount Second Drive
-Identify your disk using:
-```bash
-lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL
-```
-You may see something similar to:
-```
-NAME          SIZE TYPE FSTYPE MOUNTPOINT   MODEL
-sda         465.8G disk                     
-sr0          1024M rom                      
-nvme0n1     238.5G disk                     
-├─nvme0n1p1     1G part vfat   /boot/efi
-└─nvme0n1p2 237.4G part ext4   /
-```
-Remember the name of your *second drive* where the content/media will be stored.
-In this case, I will use ```sda``` as an example. You should replace it with the name of *your* drive.
+> Keep your current SSH session open and test a second login first.
 
 ---
 
-**Format**
+## 2) Connect, Format, and Mount a Second Drive
+
+Identify your disks:
+
+```bash
+lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL
+```
+
+Example output:
+
+```text
+NAME          SIZE TYPE FSTYPE MOUNTPOINT   MODEL
+sda         465.8G disk
+sr0          1024M rom
+nvme0n1     238.5G disk
+├─nvme0n1p1     1G part vfat   /boot/efi
+└─nvme0n1p2 237.4G part ext4   /
+```
+
+Choose your second drive (media drive). In this guide, `sda` is used as an example.
+
+### Format
 
 > [!WARNING]
-> **Doing this will ==erase== any data on your drive! Back-up any important data to another location!**
+> This will **erase all data** on the selected drive.
+
 ```bash
 sudo wipefs -a /dev/sda
 sudo parted -s /dev/sda mklabel gpt
@@ -112,47 +149,53 @@ sudo parted -s /dev/sda mkpart primary ext4 0% 100%
 sudo mkfs.ext4 -L content /dev/sda1
 ```
 
----
+### Mount
 
-**Mount**
-Create this directory:
+Create mount point and get UUID:
+
 ```bash
 sudo mkdir -p /mnt/content
-
-# Get and copy the UUID of your partition using:
 sudo blkid /dev/sda1
 ```
 
-Add UUID to your fstab (/etc/fstab):
+Edit `/etc/fstab`:
+
 ```bash
 sudo nano /etc/fstab
 ```
-Add a line like this to your fstab:
-```
+
+Add line:
+
+```text
 UUID=YOUR_UUID_HERE  /mnt/content  ext4  defaults,noatime  0  2
 ```
-Mount your drive and verify:
+
+Mount and verify:
+
 ```bash
 sudo mount -a
 df -h | grep /mnt/content
 ```
 
-**Folders**
-Create the content folders with:
+### Create folders
+
 ```bash
 sudo mkdir -p /mnt/content/{downloads,movies,series}
 ```
 
 ---
 
-### Permissions
+## 3) Set Permissions
 
-LinuxServer containers require host folders to match the specified PUID/PGID so the container user can read and write files properly. We will use the arrsvc user for this as we will use it to run the docker containers later.
+LinuxServer containers expect host folder ownership to match container `PUID/PGID`.
 
-Get ```arrsvc``` user ID:
+Get `arrsvc` IDs:
+
 ```bash
 id arrsvc
 ```
+
+Set ownership and mode:
 
 ```bash
 sudo chown -R arrsvc:arrsvc /mnt/content
@@ -161,20 +204,25 @@ sudo chmod -R 775 /mnt/content
 
 ---
 
-### Restrict Port Access
-**UFW Firewall**
-Start by restricting all access:
+## 4) Restrict Port Access
+
+### UFW firewall
+
+Start with strict defaults:
+
 ```bash
 sudo ufw default deny incoming
 sudo ufw default allow outgoing
 ```
 
-Allow SSH through:
+Allow SSH:
+
 ```bash
 sudo ufw allow OpenSSH
 ```
 
-Allow arr stack services:
+Allow stack services:
+
 ```bash
 # Jellyfin
 sudo ufw allow 18096/tcp
@@ -193,19 +241,23 @@ sudo ufw allow 18081/tcp
 sudo ufw allow 16881/tcp
 ```
 
----
+### fail2ban
 
-**fail2ban**
-Install:
+Install and enable:
+
 ```bash
 sudo apt -y install fail2ban
 sudo systemctl enable --now fail2ban
 ```
-Create a basic override with:
+
+Create SSH jail override:
+
 ```bash
 sudo nano /etc/fail2ban/jail.d/sshd.local
 ```
+
 Example:
+
 ```ini
 [sshd]
 enabled = true
@@ -215,17 +267,17 @@ bantime = 1h
 ignoreip = 127.0.0.1/8 ::1 192.168.1.100
 ```
 
-Restart services:
+Restart and verify:
+
 ```bash
 sudo systemctl restart fail2ban
 sudo fail2ban-client status sshd
 ```
 
----
+### CrowdSec
 
-**CrowdSec**
 ```bash
-# You may have to force the script to use a different repository build for an older Ubuntu Server version if your current version doesn't have a dedicated repository build yet.
+# If your Ubuntu version is older, you may need a compatible repo build.
 curl -s https://packagecloud.io/install/repositories/crowdsec/crowdsec/script.deb.sh | sudo bash
 sudo apt -y install crowdsec crowdsec-firewall-bouncer-iptables
 sudo systemctl enable --now crowdsec
@@ -234,58 +286,64 @@ sudo cscli metrics
 
 ---
 
-### Docker
-Switch to ```arrsvc``` user:
+## 5) Install Docker
+
+Switch to `arrsvc`:
+
 ```bash
 su - arrsvc
 ```
 
-**Docker Install**
+Install Docker:
+
 ```bash
 curl -fsSL https://get.docker.com | sh
 ```
 
-Add ```arrsvc``` to the docker user group:
+Add `arrsvc` to Docker group:
+
 ```bash
 sudo usermod -aG docker arrsvc
 newgrp docker
 ```
 
-Check if docker compose is installed:
+Check Docker Compose:
+
 ```bash
 docker compose version
 
-# if not run the following:
+# If not installed:
 sudo apt -y install docker-compose-plugin
 ```
 
 ---
 
-### Deploy Arr Stack with Docker Compose
-**Directory Structure**
-As ```arrsvc``` still:
+## 6) Deploy the Stack with Docker Compose
+
+### Create directory
+
 ```bash
 mkdir -p /home/arrsvc/arr
 cd /home/arrsvc/arr
 ```
 
----
+### Create `docker-compose.yml`
 
-**Docker Compose**
-Then create the docker-compose.yml:
 ```bash
 nano /home/arrsvc/arr/docker-compose.yml
 ```
 
-Paste this into your compose file. You should read the comments for more info on things to change.
-Change your timezone and Jellyfin domain. In this guide, we also use gluetun (with protonvpn as it's free) so configure that as well.
+Paste this config. Then update:
+
+- Time zone
+- Jellyfin URL/server hostname
+- Gluetun/ProtonVPN values
 
 > [!TIP]
-> You should check to see if the PUID/PGID match with ```id arrsvc```. If they show different numbers you should change them, otherwise you might face permissions issues.
-
+> Confirm `PUID/PGID` values match `id arrsvc`.
 
 ```yaml
- services:
+services:
   jellyfin:
     image: lscr.io/linuxserver/jellyfin:latest
     container_name: jellyfin
@@ -338,14 +396,14 @@ Change your timezone and Jellyfin domain. In this guide, we also use gluetun (wi
       # Get these from ProtonVPN's WireGuard config generator
       # (account.protonvpn.com -> Downloads -> WireGuard configuration).
       # Use GNU/Linux as platform
-      # Uncheck the NAT-PMP option for compatibility.
+      # Uncheck NAT-PMP for compatibility.
       - WIREGUARD_PRIVATE_KEY=YOUR_PRIVATE_KEY_HERE
       - WIREGUARD_ADDRESSES=10.2.0.2/32
       - SERVER_COUNTRIES=SERVER_COUNTRY_HERE
     volumes:
       - /home/arrsvc/arr/gluetun:/gluetun
     ports:
-      # qbittorrent's ports, now published here instead of on qbittorrent
+      # qBittorrent ports are published here via gluetun
       - 18081:8080
       - 16881:6881
       - 16881:6881/udp
@@ -453,167 +511,184 @@ Change your timezone and Jellyfin domain. In this guide, we also use gluetun (wi
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     restart: always
-
 ```
 
----
+### Run stack
 
-**Running Docker**
-In the same folder (```/home/arrsvc/arr/```) run:
+From `/home/arrsvc/arr/`:
+
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
-You can check if everything works running:
+Check status:
+
 ```bash
 docker ps
 ```
-You should see all your containers and their statuses. If something doesn't start, you should check the logs: 
-```bash 
-docker logs <NAME_OF_CONTAINER>
+
+If a container fails to start:
+
+```bash
+docker logs <CONTAINER_NAME>
 ```
 
 ---
 
-### Configuration
+## 7) Configure Apps
 
-#### 1. qBittorrent (download client)
+### 1. qBittorrent
 
-Open the logs to get the generated temporary password:
+Get temporary password from logs:
+
 ```bash
 docker logs -n 200 qbittorrent
 ```
 
-Open the WebUI at ```http://SERVER_IP:18081``` and login. Then, change the password and if you want change the username.
-You may encounter an unauthorized error when visiting the webUI. Check the [Troubleshooting](#qbittorrent-unauthorized) section for a solution.
+Open WebUI: `http://SERVER_IP:18081`.
+
+- Log in
+- Change password
+- Optionally change username
+
+If you get an unauthorized error, use [qBittorrent Unauthorized](#qbittorrent-unauthorized).
 
 > [!NOTE]
-> If you are using with gluetun, you should use gluetun as the DNS name instead of qbittorrent for later steps.
+> When using gluetun, use `gluetun` as hostname in other apps (not `qbittorrent`).
+
+### 2. Jellyfin
+
+Open: `http://SERVER_IP:18096`
+
+Complete setup:
+
+- Create admin account
+- Add libraries:
+  - Movies: `/data/movies`
+  - Shows: `/data/series`
+- Create regular user account
+
+### 3. Radarr and Sonarr
+
+- Radarr: `http://SERVER_IP:17878`
+- Sonarr: `http://SERVER_IP:18989`
+
+Setup notes:
+
+- Create login credentials for both
+- Go to **Settings -> Download Clients** and add qBittorrent
+- Use Docker DNS hostnames (for example, `qbittorrent`) instead of server IP
+- Set root folders:
+  - Radarr: `/movies`
+  - Sonarr: `/tv`
+
+Keep the pages open after setup; you will need API keys later.
+
+### 4. Prowlarr
+
+Open: `http://SERVER_IP:19696`
+
+- Create login credentials
+- Add qBittorrent download client
+- Connect Sonarr and Radarr:
+  - **Settings -> Apps**
+  - Hostnames: `sonarr`, `radarr`
+  - Keep default ports
+  - Paste each app's API key
+- Add Flaresolverr in **Settings -> Indexers**
+- Add your indexers
+
+### 5. Bazarr
+
+Open: `http://SERVER_IP:16767`
+
+- Connect Sonarr and Radarr:
+  - Radarr: host `radarr`, port `7878`, API key
+  - Sonarr: host `sonarr`, port `8989`, API key
+- Add path mappings:
+  - Radarr: `/movies/` -> `/movies/`
+  - Sonarr: `/tv/` -> `/tv/`
+- Configure subtitle languages and profiles
+- Add subtitle providers
+
+### 6. Seerr
+
+Open: `http://SERVER_IP:15056`
+
+If it times out, check logs:
+
+```bash
+docker logs -f seerr
+```
+
+If needed, see [Seerr permission issues](#seerr-permission-issues).
+
+Setup:
+
+- Connect Jellyfin:
+  - URL example: `http://jellyfin:8096`
+  - Sync libraries
+  - Save settings before continuing
+- Connect Radarr and Sonarr:
+  - Add URLs + API keys
+  - Select quality profiles
+- Create user account
+  - Optional: enable auto-approve in user permissions
 
 ---
 
-#### 2. Jellyfin
+## Troubleshooting
 
-Open Jellyfin at ```http://SERVER_IP:18096``` and go through the initial setup:
-  - **Create an admin account** to manage your Jellyfin server
-  - **Add libraries:** movies with the path ```/data/movies``` and shows at ```/data/series```
-  - **Create a normal user account** for regular use
+### qBittorrent Unauthorized
 
----
+Stop qBittorrent:
 
-#### 3. Radarr and Sonarr
-
-Radarr and Sonarr follow a very similar setup.
-Radarr: ```http://SERVER_IP:17878```
-Sonarr: ```http://SERVER_IP:18989```
-
-  - **Create a user and password** for both.
-  - Go to **Settings -> Download Clients and add qBittorrent.** You can leave the port alone but change the hostname. Since all services are under the same docker network, we can use DNS names instead (ex: qbittorrent instead of your ip)
-  - **Set root folders:**
-    - Radarr root folder: ```/movies```
-    - Sonarr root folder: ```/tv```
-
-Once you're done setting these up, I recommend going to General and keeping these pages open. You will need their API keys later.
-
----
-
-#### 4. Prowlarr
-
-```http://SERVER_IP:19696```
-
-Start by setting up a user and password.
-  - **Add qBittorrent** as a download client. You can follow the same steps as before.
-  - **Connect Radarr and Sonarr:**
-    - Go to Settings -> Apps and add Sonarr and Radarr
-    - You can set the hostname like before (use sonarr and radarr this time) and leave the ports unchanged
-    - Paste in your API key for each respective app
-  - In **Settings -> Indexers add Flaresolverr**, you may need it to bypass cloudflare protections.
-  - **Add indexers.** You can search up indexers online.
-
----
-
-#### 5. Bazarr
-
-```http://SERVER_IP:16767```
-
-  - **Connect Sonarr and Radarr:**
-    - Radarr: host ```radarr```; port ```7878```; add your api key
-    - Sonarr: host ```sonarr```; port ```8989```; add your api key
-    - Define path mappings for each:
-      - Radarr: ```/movies/``` to ```/movies/```
-      - Sonarr: ```/tv/``` to ```/tv/```
-  - **Set languages:**
-    - Go to Languages and add the languages you want for subtitles
-    - Create a profile and set defaults separately for movies and shows
-  - **Add providers.**
-
----
-
-#### 6. Seerr
-
-```http://SERVER_IP:15056```
-
-If the connection times out, Seerr may have failed to start and you should check the logs ```docker logs -f seerr```. You can check the [Troubleshooting](#seerr-permission-issues) section if it's a permission issue.
-
-  - **Connect with Jellyfin:**
-    - Point Seerr to your Jellyfin url (ex: http://jellyfin:8096)
-    - Sync libraries
-    - Be sure to save settings then go on to next
-  - **Connect Radarr and Sonarr:**
-    - Add their URLS and API Keys
-    - Select quality profiles
-  - **Create user account**
-    - In user permissions, you can set auto-approve to enabled so you don't have to manually approve requests.
-
----
-
-### Troubleshooting
-
-#### qBittorrent Unauthorized
-To fix this you have to go into qBittorrent's config file.
-Stop the container by running:
 ```bash
 docker compose down qbittorrent
 ```
 
-Locate the config file. In this guide, it would be at ```/home/arrsvc/arr/qbit/qBittorrent/qBittorrent.conf```.
-Edit the file:
+Edit config (example path):
+
 ```bash
-sudo nano /home/arrsvc/arr/qbit/qBittorrent/qBittorrent.conf # replace this with your path
+sudo nano /home/arrsvc/arr/qbit/qBittorrent/qBittorrent.conf
 ```
 
-Add these two lines in the ```[Preferences]``` section, usually towards the bottom.
+In `[Preferences]`, add:
+
 ```ini
 WebUI\HostHeaderValidation=false
 WebUI\CSRFProtection=false
 ```
+
 Save and restart the container.
 
----
-#### Seerr permission issues
-If Seerr does not work, it may be due to permission errors.
-Find out what uid/gid Seerr is running as:
+### Seerr permission issues
+
+Check Seerr container UID/GID:
+
 ```bash
 docker run --rm ghcr.io/seerr-team/seerr:latest id
 ```
 
-This will print something like ```uid=1000(node) gid=1000(node)```.
-Set the correct permissions (if you get a different uid/gid change it before you run the command):
+Example output: `uid=1000(node) gid=1000(node)`
+
+Set ownership (adjust IDs if needed):
+
 ```bash
 sudo chown -R 1000:1000 /home/arrsvc/arr/seerr
 ```
 
 ---
 
-### Misc
+## Misc
 
 <details>
   <summary>Ignore this section</summary>
 
 ```bash
 VM_IP="YOUR_VMS_IP"
-PUB_IF="" # Your active wireless interface: ip route show | grep default
+PUB_IF="" # Your active interface: ip route show | grep default
 
 sudo sysctl -w net.ipv4.ip_forward=1
 echo "net.ipv4.ip_forward=1" | sudo tee /etc/sysctl.d/99-ip-forwarding.conf > /dev/null
